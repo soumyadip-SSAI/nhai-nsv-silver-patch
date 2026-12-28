@@ -54,6 +54,3 @@ env/
 config/db.local.env
 push/logs/
 push/dry_run_output/
-
-# Local environment settings (S3 paths etc.) - not in git
-.env

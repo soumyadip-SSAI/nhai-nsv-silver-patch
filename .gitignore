@@ -1,0 +1,59 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# C extensions
+.Python
+
+# Distribution / packaging
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Data and large output files (anchored to root only)
+/output/
+/bronze/
+/data/
+*.parquet
+*.xlsx
+
+# Logs
+/logs/
+*.log
+
+# IDE and OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Patch reports
+/patch/logs/
+
+config/db.local.env
+push/logs/
+push/dry_run_output/
+
+# Local environment settings (S3 paths etc.) - not in git
+.env

@@ -5,6 +5,11 @@ The algorithm is the data team's (src/processing/lane_correction.py, unchanged):
 reference and never moves; another lane is moved sideways only where it comes closer than 3.0 m (3.5 m lane width - 0.5 m)
 to an adjacent lane of its side, back to (lane number - reference number) x 3.5 m from the reference, blended over 30 m.
 
+On tight bends the algorithm can throw a point many metres off (it looks the reference up by chainage, and the chainages of
+two lanes drift apart). So every shifted point is measured against the real reference line, and a shift that does not bring
+the lane nearer to its right distance and side, or that slides it along the road, is refused: the point stays as delivered
+and the shift fades out over 30 m around it.
+
 Here the positions come from four backup files per lane (roughness, rutting, cracking, ravelling). The shift is computed
 once per lane, from the file with the most positions, and applied by chainage to all four, so every table keeps the same
 position for the same 10 m. A row of another file that is not on that track (> 2 m away) keeps its own position.
@@ -25,8 +30,11 @@ SOURCES = ("roughness", "rutting", "cracking", "ravelling")
 PARAMS = dict(W=3.5, T=0.5, gap=1000.0, min_part=30.0, min_valid=0.5, blend_m=30.0, win=3)    # win: 3 points of 10 m
 MIN_MOVE_M = 0.001            # a smaller shift keeps the original value exactly
 SAME_TRACK_M = 2.0
-AUDIT_COLUMNS = ["lane", "status", "reason", "source", "valid_coords", "merged_km", "corrected_km", "max_shift_m",
-                 "rows", "rows_moved", "rows_other_track"]
+TOLERANCE_M = 0.5             # a shifted point this close to its right distance is always fine
+OVERSHOOT_M = 1.0             # a shift may not end this far beyond the right distance
+ALONG_M = 1.0                 # a shift may be this much longer than the change in distance to the reference
+AUDIT_COLUMNS = ["lane", "status", "reason", "source", "valid_coords", "merged_km", "max_shift_m",
+                 "points_refused", "rows", "rows_moved", "rows_other_track"]
 
 
 def _num(df: pd.DataFrame, col: str) -> np.ndarray:
@@ -59,6 +67,33 @@ def _track_points(raw: Dict[str, pd.DataFrame], known: List[str]) -> Tuple[Dict[
     return {ln: p for ln, (_, p) in points.items()}, source
 
 
+def signed_distance(xy: np.ndarray, line: np.ndarray) -> np.ndarray:
+    """Distance (m) of every point to the polyline, + on the left of its direction, - on the right."""
+    import shapely
+    seg = np.stack([line[:-1], line[1:]], axis=1)
+    (_, j), d = shapely.STRtree(shapely.linestrings(seg)).query_nearest(shapely.points(xy), return_distance=True, all_matches=False)
+    v, w = seg[j, 1] - seg[j, 0], xy - seg[j, 0]
+    return d * np.where(v[:, 0] * w[:, 1] - v[:, 1] * w[:, 0] >= 0, 1.0, -1.0)
+
+
+def _checked(ch: np.ndarray, xy: np.ndarray, d: np.ndarray, ref: np.ndarray, want: float) -> Tuple[np.ndarray, int]:
+    """(shift without its wrong points, number of points refused)"""
+    size = np.hypot(d[:, 0], d[:, 1])
+    before, after = signed_distance(xy, ref), signed_distance(xy + d, ref)
+    side = np.sign(np.median(before)) or 1.0
+    off0, off1 = np.abs(side * before - want), np.abs(side * after - want)
+    past = side * after > np.maximum(want, side * before) + OVERSHOOT_M
+    bad = (size >= MIN_MOVE_M) & (((off1 > TOLERANCE_M) & (off1 >= off0)) | past | (size > np.abs(after - before) + ALONG_M))
+    if not bad.any():
+        return d, 0
+    at = np.flatnonzero(bad)
+    k = np.searchsorted(at, np.arange(len(ch)))
+    lo, hi = at[np.clip(k - 1, 0, len(at) - 1)], at[np.clip(k, 0, len(at) - 1)]
+    fade = np.clip(np.minimum(np.abs(ch - ch[lo]), np.abs(ch - ch[hi])) / PARAMS["blend_m"], 0.0, 1.0)
+    fade[bad] = 0.0
+    return d * fade[:, None], int(bad.sum())
+
+
 def correct_lane_gps(raw: Dict[str, pd.DataFrame], upc: str) -> Tuple[Dict[str, pd.DataFrame], pd.DataFrame]:
     """(raw with corrected Start / End lat-long, audit with one row per lane). The input frames are not changed."""
     import pyproj
@@ -74,18 +109,22 @@ def correct_lane_gps(raw: Dict[str, pd.DataFrame], upc: str) -> Tuple[Dict[str, 
                                  PARAMS["min_valid"], PARAMS["blend_m"], PARAMS["win"], audit_rows=rows)
     logger.debug("Lane correction details:\n%s", log.getvalue().rstrip())
     audit = {a["lane"]: {**{c: a.get(c) for c in AUDIT_COLUMNS}, "source": source[a["lane"]], "rows": 0, "rows_moved": 0,
-                         "rows_other_track": 0} for a in rows}
+                         "rows_other_track": 0, "points_refused": 0} for a in rows}
     out = dict(raw)
     if res:
         fwd = pyproj.Transformer.from_crs(4326, res["epsg"], always_xy=True)
         inv = pyproj.Transformer.from_crs(res["epsg"], 4326, always_xy=True)
-        shifts = {}
+        shifts, ref_of = {}, {ln[0]: ln for ln, v in res["is_ref"].items() if v}
         for ln, corr in res["corr"].items():
             if res["is_ref"].get(ln):
                 audit[ln]["status"] = "reference"
                 continue
             order = np.argsort(res["chain"][ln], kind="stable")
             ch, xy, d = res["chain"][ln][order], res["xy0"][ln][order], (corr - res["xy0"][ln])[order]
+            ref = ref_of[ln[0]]
+            ref_xy = res["xy0"][ref][np.argsort(res["chain"][ref], kind="stable")]
+            d, audit[ln]["points_refused"] = _checked(ch, xy, d, ref_xy, (int(ln[1:]) - int(ref[1:])) * PARAMS["W"])
+            audit[ln]["max_shift_m"] = round(float(np.hypot(d[:, 0], d[:, 1]).max()), 3)
             if np.hypot(d[:, 0], d[:, 1]).max() >= MIN_MOVE_M:
                 shifts[ln] = (ch, d, res["spans"][ln], shapely.STRtree(shapely.linestrings(np.stack([xy[:-1], xy[1:]], axis=1))))
         for name in SOURCES:
@@ -149,6 +188,9 @@ def log_audit(audit: Optional[pd.DataFrame]) -> None:
         else:
             logger.info("Lane correction: %s CORRECTED - merged %.2f km, %d of %d rows moved, at most %.1f m", r["lane"],
                         r["merged_km"] or 0, r["rows_moved"], r["rows"], r["max_shift_m"] or 0)
+        if r["points_refused"]:
+            logger.info("Lane correction: %s kept as delivered at %d point(s) where the shift would have been wrong (tight bends)",
+                        r["lane"], r["points_refused"])
         if r["rows_other_track"]:
             logger.warning("Lane correction: %s has %d row(s) in the merged part whose position is more than %.0f m from the %s "
                            "track - left as delivered", r["lane"], r["rows_other_track"], SAME_TRACK_M, r["source"])

@@ -136,3 +136,40 @@ def test_inspect_report_shows_the_correction():
     text = report(src, out, audit, big=2.0)
     l2 = "\n".join(text[[i for i, x in enumerate(text) if x.startswith("  L2")][0]:])
     assert "after 3.5 / 3.5 / 3.5" in l2 and "changed side of L1: 0" in l2 and "> 2 m at 1" in l2
+
+
+def hairpins(radius=15, drift=4.0):
+    """20 km of hairpin bends, L2 wandering up to drift metres towards and away from L1."""
+    import pyproj
+    s = np.arange(0, 20001, 1.0)
+    k = np.where((s % 600) < np.pi * radius, 1 / radius, 0) * np.where((s // 600) % 2, 1, -1)
+    h = np.cumsum(k)
+    p = np.cumsum(np.c_[np.cos(h), np.sin(h)], 0) + [700000, 3500000]
+    n = np.c_[-np.sin(h), np.cos(h)]
+    inv, rows = pyproj.Transformer.from_crs(32643, 4326, always_xy=True), []
+    for ln, off in (("L1", np.full(len(s), 1.75)), ("L2", 5.25 + drift * np.sin(s / 450))):
+        lo, la = inv.transform(*(p + off[:, None] * n)[::10].T)
+        rows.append(pd.DataFrame({"Lane": ln, "Source_Lane_Folder": ln, "Start_Chainage": s[::10], "End_Chainage": s[::10] + 10,
+                                  "Start_Lat": la, "Start_Lon": lo, "End_Lat": la, "End_Lon": lo}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def test_tight_bends_are_never_made_worse(monkeypatch):
+    import pyproj
+    from src.processing import lane_gps
+    T = pyproj.Transformer.from_crs(4326, 32643, always_xy=True)
+    xy = lambda d, ln: np.column_stack(T.transform(*d.loc[d.Lane == ln, ["Start_Lon", "Start_Lat"]].to_numpy().T))   # noqa: E731
+    df = hairpins()
+    ref = xy(df, "L1")
+
+    def error(d):
+        return np.abs(lane_gps.signed_distance(xy(d, "L2"), ref) - W)
+
+    out, audit = correct_lane_gps(raw(df), "T")
+    fixed, moved = out["rutting"], np.hypot(*(xy(out["rutting"], "L2") - xy(df, "L2")).T)
+    e0, e1 = error(df), error(fixed)
+    assert (e1 <= np.maximum(e0, 0.5) + 0.1).all() and moved.max() < 5.5
+    assert (e1[e0 > 1] < 0.5).sum() > 300                        # the merged stretches are still corrected
+    assert audit.set_index("lane").loc["L2", "points_refused"] > 0
+    monkeypatch.setattr(lane_gps, "_checked", lambda ch, xy, d, ref, want: (d, 0))
+    assert (error(correct_lane_gps(raw(df), "T")[0]["rutting"]) > e0 + 2).any()      # what the check is for

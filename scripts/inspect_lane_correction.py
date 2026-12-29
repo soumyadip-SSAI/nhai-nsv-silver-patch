@@ -24,22 +24,11 @@ sys.path.insert(0, str(ROOT))
 BANDS = [0.001, 2, 4, 7, 15, 1e9]
 
 
-def to_line(xy, ref):
-    """signed distance of points to the polyline ref (+ = left of its direction)"""
-    import shapely
-    seg = np.stack([ref[:-1], ref[1:]], axis=1)
-    tree = shapely.STRtree(shapely.linestrings(seg))
-    pts = shapely.points(xy)
-    i, d = tree.query_nearest(pts, return_distance=True, all_matches=False)
-    j = i[1]
-    v, w = seg[j, 1] - seg[j, 0], xy - seg[j, 0]
-    return d * np.where(v[:, 0] * w[:, 1] - v[:, 1] * w[:, 0] >= 0, 1, -1)
-
-
 def report(before, after, audit, big=7.0, top=5):
     """text lines for one survey; before / after = the raw defect frames"""
     import pyproj
     from src.processing.lane_correction import utm_epsg_for_lon
+    from src.processing.lane_gps import signed_distance
     out, src = [], audit[audit.status != "excluded"].set_index("lane")
     track, T = {}, None
     for ln, name in src["source"].items():
@@ -56,17 +45,22 @@ def report(before, after, audit, big=7.0, top=5):
         if ref is None or ref == ln:
             continue
         want = (int(ln[1:]) - int(ref[1:])) * 3.5
-        d0, d1 = to_line(p0, track[ref][1]), to_line(p1, track[ref][1])
+        d0, d1 = signed_distance(p0, track[ref][1]), signed_distance(p1, track[ref][1])
         shift = np.hypot(*(p1 - p0).T)
         mv = shift >= BANDS[0]
         q = lambda d: " / ".join(f"{x:.1f}" for x in np.percentile(np.abs(d), [5, 50, 95]))             # noqa: E731
         kink = lambda p: int((np.hypot(*np.diff(p, axis=0).T)[np.diff(t.ch) <= 11] > 20).sum())        # noqa: E731
         side = int((mv & (d0 * d1 < 0) & (np.abs(d0) > 1)).sum())
-        out.append(f"  {ln} ({len(t)} points, {t.ch.min():.0f}-{t.ch.max():.0f}): moved {mv.sum()} ({mv.mean():.0%})")
+        out.append(f"  {ln} ({len(t)} points, {t.ch.min():.0f}-{t.ch.max():.0f}): moved {mv.sum()} ({mv.mean():.0%}), "
+                   f"kept as delivered because the shift was wrong {src.loc[ln, 'points_refused']}")
         out.append(f"     distance to {ref} in m, 5% / middle / 95%:  before {q(d0)}   after {q(d1)}   (should be about {want:.1f})")
         if mv.any():
             ok = np.abs(np.abs(d1[mv]) - want) <= 1.0
             n = np.histogram(shift[mv], BANDS)[0]
+            side0 = np.sign(np.median(d0)) or 1.0
+            e0, e1 = np.abs(side0 * d0 - want), np.abs(side0 * d1 - want)
+            out.append(f"     moved points nearer to the right distance: {((e1 < e0) & mv).sum()}, further away by over 0.5 m: {((e1 > e0 + 0.5) & mv).sum()}")
+            out.append(f"     merged (under 3.0 m from {ref}): before {(side0 * d0 < want - 0.5).sum()} points, after {(side0 * d1 < want - 0.5).sum()}")
             out.append(f"     moved points now within 1 m of the right distance: {ok.mean():.0%}")
             out.append(f"     shift: up to 2 m {n[0]}, 2-4 m {n[1]}, 4-7 m {n[2]}, 7-15 m {n[3]}, above 15 m {n[4]}")
         out.append(f"     changed side of {ref}: {side}   kinks: before {kink(p0)}, after {kink(p1)}")

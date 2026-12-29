@@ -209,7 +209,8 @@ is Bad with the Poor rating. V12 checks that a top-level display_defect_id belon
 Before any table is built, a lane that comes closer than 3.0 m to an adjacent lane of its side is moved sideways, back to 3.5 m per
 lane from L1 / R1 (which never move). `src/processing/lane_correction.py` is the data team's algorithm, unchanged;
 `src/processing/lane_gps.py` applies it to the backup rows of roughness, rutting, cracking and ravelling, so all tables,
-`master_chainage` and the geometry tables get the same position. Potholes keep the position given in D4. Only lat / long change:
+`master_chainage` and the geometry tables get the same position. A shift that would not bring the lane to its right distance and
+side (tight bends) is refused and the point stays as delivered. Potholes keep the position given in D4. Only lat / long change:
 chainages, values and IDs stay as they are. The run log has one `Lane correction:` line per lane. `NSV_LANE_CORRECTION=0` turns it off.
 
 ## Record IDs carry phase and cycle

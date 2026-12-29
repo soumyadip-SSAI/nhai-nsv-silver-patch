@@ -104,6 +104,7 @@ class PipelineSettings:
     work_dir: str = ""
     tracker_s3: str = ""
     batch_log_s3: str = ""
+    master_project_s3: str = ""   # master_upc_project.csv: project_id, region_id, ... of the Silver tables
 
     # Optional local data root override (for testing/local execution)
     data_root: Optional[str] = None
@@ -290,6 +291,7 @@ class PipelineSettings:
             work_dir=env.get("WORK_DIR", ""),
             tracker_s3=env.get("TRACKER_S3", ""),
             batch_log_s3=env.get("BATCH_LOG_S3", ""),
+            master_project_s3=env.get("MASTER_PROJECT_S3", ""),
             data_root=data_root,
             multi_stretch=bool(getattr(args, "multi_stretch", False))
             or env.get("NSV_MULTI_STRETCH", "").lower() in ("1", "true", "yes"),

@@ -219,3 +219,21 @@ pothole sheet when D4 has none) and `is_defect`. **`is_defect` = 1 when `area_sq
 and the rule (`is_defect_rule`); `nsv` carries `average_depth_mm` next to `max_depth_mm`. The rule and these values are the
 same as the Old-structure part of the patch `master_potholes_is_defect.py`, which adds them to Silver that was extracted
 before (constants in `src/common/constants.py`: `POTHOLE_AREA_THRESHOLD`, `POTHOLE_MAX_DEPTH_THRESHOLD`).
+
+## Project ids (`project_id`, `region_id`, `piu_id`, `state_id`, `zone_id`, `contractor_id`, `ae_ie_id`)
+
+Every Silver table that has these columns gets them from the project master CSV `MASTER_PROJECT_S3` in `.env`
+(`s3://dhms-new-stgae/DHMS/DIC/PROD/Latest/master_upc_project.csv`), the UPC's row (`upc`, else `alternate_upcs`; case and
+`/ - _` ignored): `project_id` = `id`, `zone_id` = `nsv_zone_id`, the others the same-named column
+(`src/output/master_project_ids.py`, run in `main.py` right after the schema step). `geometry_parent.project_id` keeps the
+UPC (DLM rule). UPC not in the master, two master rows with different ids, or the master not readable: the columns stay
+NULL with a WARNING in the run log; the run goes on.
+
+Silver written before this step: `scripts/patch_master_ids.py` fills the same columns in the existing parquets of the
+surveys of batch files. It only checks by default; `--apply` writes, after copying each changed file to
+`<SILVER_S3_ROOT>/_idpatch_backup/<time>/`. Report: `logs/patch_master_ids_<time>.csv`.
+
+```bash
+python3 scripts/patch_master_ids.py batches/batch_1229_1.txt batches/batch_1229_2.txt batches/batch_1229_3.txt
+python3 scripts/patch_master_ids.py batches/batch_1229_1.txt batches/batch_1229_2.txt batches/batch_1229_3.txt --apply
+```

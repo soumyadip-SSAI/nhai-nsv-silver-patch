@@ -527,6 +527,10 @@ def _run_pipeline(settings: PipelineSettings, collect: Optional[Dict[str, Any]] 
     for tbl in list(silver_outputs.keys()):
         silver_outputs[tbl] = enforce_table_schema(silver_outputs[tbl], tbl)
 
+    # project_id, region_id, piu_id, state_id, zone_id, contractor_id, ae_ie_id from master_upc_project.csv
+    from src.output.master_project_ids import apply_master_ids
+    silver_outputs = apply_master_ids(silver_outputs, settings.upc, settings.master_project_s3)
+
     if collect is not None:
         # a stretch of a multi-stretch survey: IDs and display numbers must not repeat in the other stretches
         silver_outputs = apply_stretch_key(silver_outputs, settings.upc, collect["n"])

@@ -23,6 +23,6 @@ def test_precheck(tmp_path):
     good, other, none = [x for x in p.stdout.splitlines() if x.strip().startswith("b.txt")]
     assert p.returncode == 1 and "surveys 3 | ok 1 | to look at 2" in p.stdout, p.stdout + p.stderr
     assert good.endswith(" ok") and "exact" in good and "2026-01-10" in good and "L1,L2,R1" in good and "1,2,3,4" in good
-    assert "tracker OTHER (P1 C1)" in other and "no backup lanes" in other and "2026-01-10" in other
+    assert "tracker OTHER (Phase 1 Cycle 1)" in other and "no backup lanes" in other and "2026-01-10" in other
     assert "tracker NOT FOUND" in none and "today's date" in none and "not in the project master" in none
     assert not os.path.exists(tmp_path / "output")

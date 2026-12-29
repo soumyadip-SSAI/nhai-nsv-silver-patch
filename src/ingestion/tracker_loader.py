@@ -4,7 +4,8 @@ Tracker and survey metadata loader for the DLM Extraction Pipeline.
 Migrated from Notebook Cell 3 (Tracker and D2 Threshold Parsing).
 Preserves all business logic:
 - Sheet lookup by Zone (e.g. 'Zone B')
-- Fuzzy UPC normalization (replacing '/' and '_' and lowercase matching)
+- Columns found by their header, so columns added to the tracker do not shift the values (else by the old position)
+- Fuzzy UPC normalization (replacing '/' and '_' and lowercase matching); the row that names exactly this UPC wins
 - Phase and Cycle matching
 - Extracting survey dates, PIU, contractor, AE/IE, state, pavement type, PCI
 - Extracting defect standards and reporting intervals
@@ -13,6 +14,7 @@ Preserves all business logic:
 
 import copy
 import os
+import re
 import pandas as pd
 from typing import Any, Dict, Optional
 from src.common.logger import logger
@@ -31,11 +33,67 @@ def parse_std(val: Any) -> Optional[str]:
 
 
 def parse_interval(val: Any) -> Optional[int]:
-    """Parse reporting interval to integer meters."""
+    """Parse reporting interval to integer meters; None when it is no usable interval (12.5 or 2400 is a threshold)."""
     try:
-        return int(float(val))
+        v = float(val)
     except (ValueError, TypeError):
         return None
+    if pd.isna(v):
+        return None
+    if v % 10 or not 10 <= v <= 1000:
+        logger.warning(f"Tracker reporting interval {val!r} is not an interval in meters - ignored")
+        return None
+    return int(v)
+
+
+# value -> (header text(s) in the tracker, position in the first tracker layout, used when the header is not there)
+TRACKER_COLUMNS = {
+    "phase": (("phase",), 2), "cycle": (("cycle",), 3), "state": (("state",), 6), "piu": (("piu", "piu/pmu/nh division"), 7),
+    "contractor": (("contractor/ concessionaire",), 8), "ae_ie": (("ae/ ie",), 9),
+    "survey_start": (("actual survey start date",), 21), "survey_end": (("actual survey end date",), 22),
+    "pavement_type": (("type of pavement",), 42), "pci": (("pci",), 43),
+    "ravelling": (("ravelling",), 47), "rutting": (("rutting",), 49), "cracking": (("cracks", "cracking"), 51),
+    "roughness": (("roughness",), 53),
+}
+UPC_COLUMN = 12                                             # its header differs per sheet
+
+
+def tracker_columns(df: pd.DataFrame) -> Dict[str, int]:
+    """{value: column position}. The interval columns have their 'Reporting as per CA/IRC' column just before them.
+    'upc_alt' (only when present): the UPC the survey was conducted under, for rows without the O&M master UPC."""
+    heads = [re.sub(r"\.\d+$", "", " ".join(str(c).split())).lower() for c in df.columns]
+    out = {}
+    for key, (names, old) in TRACKER_COLUMNS.items():
+        out[key] = next((i for i, h in enumerate(heads) if h in names), old)
+    alt = next((i for i, h in enumerate(heads) if h.startswith("upc as per survey") and i != UPC_COLUMN), None)
+    if alt is not None:
+        out["upc_alt"] = alt
+    return out
+
+
+def _upc_text(v: Any) -> str:
+    return "" if pd.isna(v) else str(v).strip().replace("/", "_").replace("_", "").lower()
+
+
+def find_tracker_row(df: pd.DataFrame, upc: str, phase: Any, cycle: Any) -> tuple:
+    """(row, match, column positions): match is 'exact' (this phase and cycle), 'other' (only another phase / cycle of the
+    UPC is there) or 'none'. Of several rows: the exact phase / cycle, then the one that names only this UPC, then one
+    with a survey date, then the first."""
+    col = tracker_columns(df)
+    want, best, best_rank = _upc_text(upc), None, None
+    if len(df.columns) <= UPC_COLUMN:
+        return None, "none", col
+    for _, row in df.iterrows():
+        have = _upc_text(row.iloc[UPC_COLUMN]) or (_upc_text(row.iloc[col["upc_alt"]]) if "upc_alt" in col else "")
+        if not have or (want not in have and have not in want):
+            continue
+        ph = str(row.iloc[col["phase"]]).lower().replace("phase", "").strip()
+        cy = str(row.iloc[col["cycle"]]).lower().replace("cycle", "").strip()
+        dated = len(row) > col["survey_start"] and pd.notna(pd.to_datetime(row.iloc[col["survey_start"]], errors="coerce"))
+        rank = (ph == str(phase).strip() and cy == str(cycle).strip(), have == want, bool(dated))
+        if best is None or rank > best_rank:
+            best, best_rank = row, rank
+    return best, ("none" if best is None else "exact" if best_rank[0] else "other"), col
 
 
 def get_default_tracker_context() -> Dict[str, Any]:
@@ -85,54 +143,43 @@ def load_tracker_context(
         _apply_d2_override(ctx, d2_base)
         return ctx
 
-    upc_norm = upc_slash.replace("/", "_").replace("_", "").lower()
-    best_row = None
-    for _, row in df.iterrows():
-        if len(row) < 13:
-            continue
-        upc_val = str(row.iloc[12]).replace("/", "_").replace("_", "").lower()
-        if upc_norm not in upc_val and upc_val not in upc_norm:
-            continue
-        phase_val = str(row.iloc[2]).lower().replace("phase", "").strip()
-        cycle_val = str(row.iloc[3]).lower().replace("cycle", "").strip()
-        if phase_val == str(phase).strip() and cycle_val == str(cycle).strip():
-            best_row = row
-            break
-        if best_row is None:
-            best_row = row
-
-    if best_row is None:
+    r, match, col = find_tracker_row(df, upc_slash, phase, cycle)
+    if r is None:
         logger.warning(f"UPC {upc_slash} not found in tracker sheet {sheet_name}.")
         _apply_d2_override(ctx, d2_base)
         return ctx
+    if match != "exact":
+        logger.warning(f"UPC {upc_slash}: no tracker row for phase {phase} cycle {cycle} in sheet {sheet_name}; "
+                       f"values taken from {r.iloc[col['phase']]} {r.iloc[col['cycle']]}.")
 
-    r = best_row
-    survey_start = pd.to_datetime(r.iloc[21], errors="coerce")
-    survey_end = pd.to_datetime(r.iloc[22], errors="coerce")
+    def cell(key: str, before: int = 0) -> Any:
+        i = col[key] - before
+        return r.iloc[i] if i < len(r) else None
+
+    survey_start = pd.to_datetime(cell("survey_start"), errors="coerce")
+    survey_end = pd.to_datetime(cell("survey_end"), errors="coerce")
 
     defect_standards = {
-        "ravelling": {"standard": parse_std(r.iloc[46]) or "CA", "interval_m": parse_interval(r.iloc[47]) or 100},
-        "rutting":   {"standard": parse_std(r.iloc[48]) or "CA", "interval_m": parse_interval(r.iloc[49]) or 100},
-        "cracking":  {"standard": parse_std(r.iloc[50]) or "CA", "interval_m": parse_interval(r.iloc[51]) or 100},
-        "roughness": {"standard": parse_std(r.iloc[52]) or "CA", "interval_m": parse_interval(r.iloc[53]) or 100},
+        d: {"standard": parse_std(cell(d, before=1)) or "CA", "interval_m": parse_interval(cell(d)) or 100}
+        for d in ("ravelling", "rutting", "cracking", "roughness")
     }
     defect_standards["pothole"] = defect_standards["cracking"].copy()
     raw_defect_standards = copy.deepcopy(defect_standards)
 
     pci_val = None
-    if pd.notna(r.iloc[43]):
-        pci_str = str(r.iloc[43]).replace(".", "", 1).replace("-", "", 1).strip()
+    if pd.notna(cell("pci")):
+        pci_str = str(cell("pci")).replace(".", "", 1).replace("-", "", 1).strip()
         if pci_str.isdigit():
-            pci_val = float(r.iloc[43])
+            pci_val = float(cell("pci"))
 
     ctx.update({
         "survey_start_date": survey_start.date() if pd.notnull(survey_start) else None,
         "survey_end_date": survey_end.date() if pd.notnull(survey_end) else None,
-        "piu": str(r.iloc[7]).strip() if pd.notna(r.iloc[7]) else None,
-        "ae_ie": str(r.iloc[9]).strip() if pd.notna(r.iloc[9]) else None,
-        "contractor": str(r.iloc[8]).strip() if pd.notna(r.iloc[8]) else None,
-        "state": str(r.iloc[6]).strip() if pd.notna(r.iloc[6]) else None,
-        "pavement_type": str(r.iloc[42]).strip() if pd.notna(r.iloc[42]) else None,
+        "piu": str(cell("piu")).strip() if pd.notna(cell("piu")) else None,
+        "ae_ie": str(cell("ae_ie")).strip() if pd.notna(cell("ae_ie")) else None,
+        "contractor": str(cell("contractor")).strip() if pd.notna(cell("contractor")) else None,
+        "state": str(cell("state")).strip() if pd.notna(cell("state")) else None,
+        "pavement_type": str(cell("pavement_type")).strip() if pd.notna(cell("pavement_type")) else None,
         "pci": pci_val,
         "defect_standards": defect_standards,
         "raw_defect_standards": raw_defect_standards,

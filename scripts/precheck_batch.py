@@ -7,6 +7,8 @@ Before a batch run: does every survey have what main.py needs? READ ONLY, nothin
 Per survey, with the paths and settings main.py itself uses (.env):
   tracker  exact = a row with this UPC + phase + cycle. main.py does not stop without one: it takes another phase / cycle
            of the UPC, or today's date when there is no date at all, and that date goes into the defect ids.
+  intervals  reporting standard and interval (m) of ravelling / rutting / cracking / roughness; * = blank in the tracker,
+           so main.py uses CA and 100 m
   bronze   lane folders of the backup, and which of Deliverable 1 - 4 have files
   ids      the UPC's row in the project master (project_id, region_id ...)
   silver   parquets already there: a run replaces them
@@ -27,26 +29,23 @@ from config.settings import PipelineSettings  # noqa: E402
 from main import parse_batch_entry  # noqa: E402
 from src.common.fs_utils import list_dir, read_excel_df  # noqa: E402
 from src.ingestion.backup_loader import discover_lane_folders  # noqa: E402
+from src.ingestion.tracker_loader import find_tracker_row, parse_interval, parse_std  # noqa: E402
 from src.output.master_project_ids import find_project_ids, load_master  # noqa: E402
 
 
 def tracker_state(sheet, upc, phase, cycle):
-    """(text, survey date) for the row load_tracker_context() would take."""
+    """(text, survey date, reporting intervals) of the row load_tracker_context() takes."""
     if sheet is None:
-        return "SHEET NOT READ", None
-    want = upc.replace("/", "_").replace("_", "").lower()
-    rows = []
-    for _, r in sheet.iterrows():
-        have = str(r.iloc[12]).replace("/", "_").replace("_", "").lower() if len(r) >= 13 else ""
-        if have and (want in have or have in want):
-            ph = str(r.iloc[2]).lower().replace("phase", "").strip()
-            cy = str(r.iloc[3]).lower().replace("cycle", "").strip()
-            rows.append((ph == str(phase) and cy == str(cycle), f"P{ph} C{cy}", r))
-    if not rows:
-        return "NOT FOUND", None
-    exact, name, r = next((x for x in rows if x[0]), rows[0])
-    date = pd.to_datetime(r.iloc[21], errors="coerce") if len(r) > 21 else pd.NaT
-    return ("exact" if exact else f"OTHER ({name})"), (None if pd.isna(date) else date.date())
+        return "SHEET NOT READ", None, "-"
+    r, match, col = find_tracker_row(sheet, upc, phase, cycle)
+    if r is None:
+        return "NOT FOUND", None, "-"
+    get = lambda i: r.iloc[i] if i < len(r) else None                                       # noqa: E731
+    date = pd.to_datetime(get(col["survey_start"]), errors="coerce")
+    iv = "/".join(f"{parse_std(get(col[d] - 1)) or 'CA*'}{parse_interval(get(col[d])) or '100*'}"
+                  for d in ("ravelling", "rutting", "cracking", "roughness"))
+    text = "exact" if match == "exact" else f"OTHER ({r.iloc[col['phase']]} {r.iloc[col['cycle']]})"
+    return text, (None if pd.isna(date) else date.date()), iv
 
 
 def main():
@@ -54,6 +53,7 @@ def main():
     ap.add_argument("batch_files", nargs="+")
     ap.add_argument("--env-file", default=".env")
     ap.add_argument("--data-root", default=None, help="local input folder, as for main.py")
+    ap.add_argument("--tracker", default="", help="another tracker file (local or s3://) instead of TRACKER_S3")
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
     warnings.filterwarnings("ignore")
@@ -72,6 +72,8 @@ def main():
     if not entries:
         sys.exit("no surveys in the batch file(s)")
     first = settings(*entries[0][1:])
+    if a.tracker:
+        first.tracker_excel_path = a.tracker
     sheets, master = {}, None
     print(f"tracker: {first.tracker_excel_path}")
     for z in sorted({e[2].upper() for e in entries}):
@@ -87,7 +89,7 @@ def main():
     def one(entry):
         batch, upc, zone, phase, cycle = entry
         s, why = settings(upc, zone, phase, cycle), []
-        trk, date = tracker_state(sheets.get(zone.upper()), upc, phase, cycle)
+        trk, date, iv = tracker_state(sheets.get(zone.upper()), upc, phase, cycle)
         if trk != "exact":
             why.append(f"tracker {trk}")
         if date is None:
@@ -102,7 +104,7 @@ def main():
         if not ids:
             why.append("UPC not in the project master (ids stay empty)")
         old = sum(f.endswith(".parquet") for f in list_dir(s.silver_output_dir))
-        return {"batch": batch, "upc": upc, "zone": zone, "P": phase, "C": cycle, "tracker": trk, "survey_date": date or "-",
+        return {"batch": batch, "upc": upc, "zone": zone, "P": phase, "C": cycle, "tracker": trk, "survey_date": date or "-", "intervals": iv,
                 "lanes": ",".join(lanes) or "-", "D": ",".join(map(str, files)) or "-", "ids": "yes" if ids else "NO",
                 "silver_now": old, "check": "; ".join(why) or "ok"}
 

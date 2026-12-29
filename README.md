@@ -237,3 +237,16 @@ surveys of batch files. It only checks by default; `--apply` writes, after copyi
 python3 scripts/patch_master_ids.py batches/batch_1229_1.txt batches/batch_1229_2.txt batches/batch_1229_3.txt
 python3 scripts/patch_master_ids.py batches/batch_1229_1.txt batches/batch_1229_2.txt batches/batch_1229_3.txt --apply
 ```
+
+## Push Silver to Postgres (`push_silver/`)
+
+```bash
+cd push_silver
+cp .env.example .env && chmod 600 .env                                   # once: database settings (git-ignored)
+python batch_push.py --surveys ../batches/batch_1229_1.txt --jobs 4      # dry run: checks and report, nothing written
+python batch_push.py --surveys ../batches/batch_1229_1.txt --apply       # push and verify
+```
+
+Each survey is one transaction that replaces its own rows (UPC + phase + cycle); a survey with a BLOCKER is not pushed.
+Details: `push_silver/README.md`. `push/` is the older `dhms_uat` push: it updates / inserts by `id` and never deletes,
+so rows of the same survey stored under other ids stay in the database.

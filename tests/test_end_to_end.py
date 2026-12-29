@@ -379,6 +379,43 @@ def test_second_push_replaces_instead_of_duplicating(db, pushed):
     assert _counts(db) == before
 
 
+def _check(db):
+    p = subprocess.run([sys.executable, "check_push.py", "--surveys", str(db["tmp"] / "batch.txt"), "--fit-text", "image_name",
+                        "--out", str(db["tmp"] / "check.csv")],
+                       cwd=ROOT / "push_silver", env=db["env"], capture_output=True, text=True, timeout=300)
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_check_push_finds_every_kind_of_difference(db, pushed):
+    rc, out = _check(db)
+    # geometry_parent has no cycle column: the push of cycle 2 replaced the row of cycle 1. All else is equal.
+    res = pd.read_csv(db["tmp"] / "check.csv")
+    odd = res[res.result != "OK"]
+    assert len(res) == 26 and list(zip(odd.table, odd.cycle)) == [("geometry_parent", 1)], out[-4000:]
+    assert rc == 1 and out.count("=> ALL OK") == 1 and "keeps only the last pushed survey" in out, out[-4000:]
+    assert (res[res.result == "OK"]["values"] > 0).all()
+    cur = db["cur"]
+    cur.execute("SELECT id FROM master_rutting_as_per_ca WHERE cycle::text = '2' ORDER BY id LIMIT 1")
+    rid = cur.fetchone()[0]
+    cur.execute("UPDATE master_rutting_as_per_ca SET metric_value = metric_value + 0.001 WHERE id = %s", (rid,))
+    cur.execute("CREATE TEMP TABLE gone AS SELECT * FROM geometry_child ORDER BY id LIMIT 1")
+    cur.execute("DELETE FROM geometry_child WHERE id IN (SELECT id FROM gone)")
+    cur.execute("CREATE TEMP TABLE more AS SELECT * FROM master_ravelling WHERE cycle::text = '1' LIMIT 1")
+    cur.execute("UPDATE more SET id = 'extra'")
+    cur.execute("INSERT INTO master_ravelling SELECT * FROM more")
+    try:
+        rc, out = _check(db)
+    finally:
+        cur.execute("UPDATE master_rutting_as_per_ca SET metric_value = metric_value - 0.001 WHERE id = %s", (rid,))
+        cur.execute("INSERT INTO geometry_child SELECT * FROM gone")
+        cur.execute("DELETE FROM master_ravelling WHERE id = 'extra'")
+        cur.execute("DROP TABLE gone, more")
+    assert rc == 1 and out.count("=> PROBLEM") == 2, out[-4000:]
+    assert "master_rutting_as_per_ca.metric_value: 1 value(s) differ" in out
+    assert "geometry_child: 1 row(s) missing in the database" in out
+    assert "master_ravelling: 1 row(s) only in the database, e.g. extra" in out
+
+
 def test_pushing_one_cycle_leaves_the_other_alone(db, pushed):
     db["cur"].execute("UPDATE master_rutting_as_per_ca SET lane = 'keep' WHERE cycle::text = '1'")
     rc, _, out = _push(db, "one", "--apply", surveys=f"{UPC} B 1 2\n")

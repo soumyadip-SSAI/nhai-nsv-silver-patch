@@ -122,3 +122,8 @@ push_silver/
 ├── surveys/                # survey lists of earlier pushes
 └── .env.example
 ```
+
+## Check after a push
+
+`python check_push.py --surveys LIST --fit-text image_name` (read only) compares every row and column of the pushed
+surveys with their silver files. Give the same `--fit-text` as in the push. `batch_push.py` itself only verifies the row counts.

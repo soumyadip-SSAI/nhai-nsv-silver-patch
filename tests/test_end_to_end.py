@@ -6,7 +6,7 @@ machine is used: the inputs are local files, the image CDN is a small local HTTP
 throwaway Postgres in the test's temp folder (the database tests are skipped where Postgres is not installed).
 
 The road: lanes L1, L2, R1, chainage 10000 - 12000. Every value is fine except L1 10500 - 10600, which breaches
-roughness, rutting, cracking and ravelling.
+roughness, rutting, cracking and ravelling. In cycle 2 the positions of L2 lie on L1 from 11000 to 11400 (merged lane).
 """
 import glob
 import json
@@ -50,9 +50,10 @@ def _bronze(root, cycle):
         st = list(range(START, END, 10))
         bad = [lane == "L1" and BAD_FROM <= s < BAD_TO for s in st]
         lat = [23.0 + (s - START) / 1e5 for s in st]
+        lon = [72.0 + (0 if cycle == 2 and lane == "L2" and 11000 <= s < 11400 else n_lane) / 1e4 for s in st]
         base = {"Start_Chainage": st, "End_Chainage": [s + 10 for s in st], "Lane": lane,
-                "Start_Latitude": lat, "Start_Longitude": 72.0 + n_lane / 1e4,
-                "End_Latitude": [x + 1e-4 for x in lat], "End_Longitude": 72.0 + n_lane / 1e4}
+                "Start_Latitude": lat, "Start_Longitude": lon,
+                "End_Latitude": [x + 1e-4 for x in lat], "End_Longitude": lon}
         pick = lambda b, ok: [b if x else ok for x in bad]
         d = root / "Source=NSV_Backup" / part / "Project=P1" / f"Lane={lane}"
         iri = pick(4.0, 1.5)
@@ -253,6 +254,21 @@ def test_dq_report_has_no_failure(run):
     for cycle in (1, 2):
         dq = pd.read_csv(run["silver"] / f"Zone=B/Phase=1/Cycle={cycle}/UPC={UPC}/dlm_logs/dq_report.csv")
         assert len(dq) and dq[dq.status == "FAIL"].empty, dq[dq.status == "FAIL"].to_string()
+
+
+def test_merged_lane_is_moved_in_every_table(run):
+    m_per_deg = 111320 * 0.9205                                   # one degree of longitude at 23 N
+    for cycle, moved in ((1, False), (2, True)):
+        t = run["tables"][cycle]
+        for name in TEN_M:
+            d = t[name][(t[name].threshold_name == "As per CA") & t[name].start_chainage.between(11050, 11340)]
+            lon = d.pivot(index="start_chainage", columns="lane", values="start_long")
+            gap = (lon["L2"] - lon["L1"]).abs() * m_per_deg
+            assert ((gap - (3.5 if moved else 10.25)).abs() < 0.3).all(), (name, cycle, gap.describe())
+        mc = t["master_chainage"].set_index("chainage_start").loc[11050:11340]
+        assert (((mc.l2_start_long - 72.0).abs() * m_per_deg - (3.5 if moved else 10.25)).abs() < 0.3).all()
+        a = pd.read_csv(run["silver"] / f"Zone=B/Phase=1/Cycle={cycle}/UPC={UPC}/dlm_logs/lane_correction.csv").set_index("lane")
+        assert a.loc["L1", "status"] == "reference" and (a.loc["L2", "rows_moved"] > 0) == moved
 
 
 # ---------------------------------------------------------------------------------------------------------------------

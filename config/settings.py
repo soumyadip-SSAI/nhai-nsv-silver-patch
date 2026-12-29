@@ -111,6 +111,7 @@ class PipelineSettings:
 
     # Several stretches in one survey (same UPC / phase / cycle, different projects): opt-in per survey, see src/ingestion/stretches.py
     multi_stretch: bool = False
+    lane_correction: bool = True  # lat / long of merged lanes fixed (src/processing/lane_gps.py); NSV_LANE_CORRECTION=0 turns it off
     nsv_upc_root: str = ""        # .../Source=NSV/Zone=/Phase=/Cycle=/UPC=<UPC>   (all upload dates and Stretch= folders below it)
     backup_upc_root: str = ""     # .../Source=NSV_Backup/Zone=/Phase=/Cycle=/UPC=<UPC>   (all Project= branches below it)
 
@@ -295,6 +296,8 @@ class PipelineSettings:
             data_root=data_root,
             multi_stretch=bool(getattr(args, "multi_stretch", False))
             or env.get("NSV_MULTI_STRETCH", "").lower() in ("1", "true", "yes"),
+            lane_correction=(os.environ.get("NSV_LANE_CORRECTION") or env.get("NSV_LANE_CORRECTION") or "1").strip().lower()
+            not in ("0", "false", "no", "off"),
             image_upload_base_url=env.get("IMAGE_UPLOAD_BASE_URL", "https://nhaidhms-stage-api.dic.org.in"),
             log_level=env.get("LOG_LEVEL", "INFO"),
             log_file=env.get("LOG_FILE", None),

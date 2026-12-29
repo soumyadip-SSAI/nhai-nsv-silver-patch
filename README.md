@@ -196,12 +196,21 @@ Every UPC run writes, next to its Silver tables (S3 or local), in `<silver UPC r
 |---|---|
 | `run_<time>.log` | the full log of that run (also when the run fails, with the traceback) |
 | `dq_report.csv` | the DQ checks V1-V12 of the latest run (PASS / WARN / FAIL / SKIP) |
+| `lane_correction.csv` | one row per lane: reference / checked, merged km, rows moved, largest shift |
 | `run_summary.csv` | one row per run: status, seconds, tables, rows, DQ counts, last error line |
 
 V10 checks the lane-wise 1000m tables (one row per lane per 1000m, lane / side / parent_id, defect_id and length of every
 breach). V11 checks the breach rule: a parent or lane with a breaching "as per CA" child is a breach, and a child-only breach
 is Bad with the Poor rating. V12 checks that a top-level display_defect_id belongs to one table only. The image upload log
 (`image_upload_log.csv`) stays in the UPC root. The patch has its own log and DQ report (see `patch/README.md`).
+
+## Lane correction (lat / long of merged lanes)
+
+Before any table is built, a lane that comes closer than 3.0 m to an adjacent lane of its side is moved sideways, back to 3.5 m per
+lane from L1 / R1 (which never move). `src/processing/lane_correction.py` is the data team's algorithm, unchanged;
+`src/processing/lane_gps.py` applies it to the backup rows of roughness, rutting, cracking and ravelling, so all tables,
+`master_chainage` and the geometry tables get the same position. Potholes keep the position given in D4. Only lat / long change:
+chainages, values and IDs stay as they are. The run log has one `Lane correction:` line per lane. `NSV_LANE_CORRECTION=0` turns it off.
 
 ## Record IDs carry phase and cycle
 

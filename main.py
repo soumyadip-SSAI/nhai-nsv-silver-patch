@@ -50,6 +50,7 @@ from src.ingestion.stretches import discover_stretches, discover_parts, merge_pa
 
 # Processing
 from src.processing.pothole import process_potholes
+from src.processing.lane_gps import correct_lane_gps, log_audit, audit_csv
 from src.processing.cracking import (
     calibrate_cracking_with_d2,
     build_cracking_pdf,
@@ -123,7 +124,7 @@ def write_batch_summary(summary_path: str, batch_file: str, results: List[Tuple[
         handle.write("\n".join(lines).rstrip() + "\n")
 
 
-REQUIRED_MODULES = ("openpyxl", "pyarrow", "boto3")
+REQUIRED_MODULES = ("openpyxl", "pyarrow", "boto3", "shapely", "pyproj")
 
 
 def check_dependencies() -> List[str]:
@@ -253,6 +254,9 @@ def _run_stretches(settings: PipelineSettings, stretches: List[Any]) -> Dict[str
     writer = TableWriter(output_dir=settings.silver_output_dir)
     writer.write_all(tables, upc=settings.upc, phase=str(settings.phase), cycle=int(settings.cycle))
     logger.info("Parquet persistence complete: %d tables written (all %d stretches)", len(tables), len(parts))
+    if settings.lane_correction:
+        write_file_bytes(f"{logs_root(settings.silver_output_dir)}/lane_correction.csv",
+                         audit_csv([(f"S{st.n}", c.get("lane_audit")) for st, c in parts]))
     save_validation_report(val_all, f"{logs_root(settings.silver_output_dir)}/dq_report.csv")
     save_validation_report(val_all, os.path.join(
         settings.validation_report_dir, f"validation_{settings.upc}_P{settings.phase}_C{settings.cycle}.csv"))
@@ -351,6 +355,14 @@ def _run_pipeline(settings: PipelineSettings, collect: Optional[Dict[str, Any]] 
         d4_base=settings.d4_dir,
         ca_thresholds=d2_thresholds,
     )
+
+    # Lanes that merged onto a neighbour: lat / long fixed here, before any table takes its position from these rows
+    lane_audit = None
+    if settings.lane_correction:
+        raw_defects, lane_audit = correct_lane_gps(raw_defects, settings.upc)
+        log_audit(lane_audit)
+    else:
+        logger.warning("Lane correction is OFF (NSV_LANE_CORRECTION) - lat / long as delivered")
 
     # 5. D3 Conditions & D4 Potholes
     logger.info("[Step 5/10] Ingesting D3 Conditions and D4 Potholes...")
@@ -569,7 +581,7 @@ def _run_pipeline(settings: PipelineSettings, collect: Optional[Dict[str, Any]] 
             phase=str(settings.phase), cycle=int(settings.cycle), ca_intervals=ca_intervals, ca_thresholds=ca_threshold_map,
             stretch=collect["n"],
         ).validate_all()
-        collect.update(tables=silver_outputs, val=val_results, run_date=run_date)
+        collect.update(tables=silver_outputs, val=val_results, run_date=run_date, lane_audit=lane_audit)
         return {'status': 'STRETCH_BUILT', 'upc': settings.upc,
                 'rows': int(sum(len(v) for v in silver_outputs.values() if v is not None))}
 
@@ -577,6 +589,8 @@ def _run_pipeline(settings: PipelineSettings, collect: Optional[Dict[str, Any]] 
     writer = TableWriter(output_dir=settings.silver_output_dir)
     write_counts = writer.write_all(silver_outputs, upc=settings.upc, phase=str(settings.phase), cycle=int(settings.cycle))
     logger.info("Parquet persistence complete: %d tables written", len(write_counts))
+    if settings.lane_correction:
+        write_file_bytes(f"{logs_root(settings.silver_output_dir)}/lane_correction.csv", audit_csv([("", lane_audit)]))
 
     # 10. Validation & Exports
     logger.info("[Step 10/10] Executing Validation Checks and Generating Exports...")

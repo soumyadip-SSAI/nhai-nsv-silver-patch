@@ -1,6 +1,8 @@
 """Silver frame vs a table definition, before the push. Severity: BLOCKER = the insert would fail,
 WARNING = it would insert but not as expected, INFO = for information."""
 
+from __future__ import annotations          # Python 3.9 (EC2): 'str | None' in annotations
+
 import json
 import math
 import re

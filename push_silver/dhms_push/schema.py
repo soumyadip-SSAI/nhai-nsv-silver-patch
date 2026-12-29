@@ -2,6 +2,8 @@
 primary key, unique / foreign key / check constraints, indexes, triggers, enum values, comments.
 Only catalog SELECTs."""
 
+from __future__ import annotations          # Python 3.9 (EC2): 'str | None' in annotations
+
 from dataclasses import dataclass, field
 
 import numpy as np

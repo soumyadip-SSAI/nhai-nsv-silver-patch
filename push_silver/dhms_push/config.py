@@ -3,6 +3,8 @@
 --db / --schema on the command line override DB_NAME / DB_SCHEMA from .env.
 """
 
+from __future__ import annotations          # Python 3.9 (EC2): 'str | None' in annotations
+
 import json
 import os
 from dataclasses import dataclass

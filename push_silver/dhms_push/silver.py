@@ -1,5 +1,7 @@
 """Silver files of one UPC: the dlm_kpi_new folder (or the UPC folder above it), local or s3://."""
 
+from __future__ import annotations          # Python 3.9 (EC2): 'str | None' in annotations
+
 import io
 import os
 

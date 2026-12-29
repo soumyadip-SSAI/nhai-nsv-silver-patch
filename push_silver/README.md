@@ -127,3 +127,6 @@ push_silver/
 
 `python check_push.py --surveys LIST --fit-text image_name` (read only) compares every row and column of the pushed
 surveys with their silver files. Give the same `--fit-text` as in the push. `batch_push.py` itself only verifies the row counts.
+
+`python compare_surveys.py --ref "UPC PHASE CYCLE" --new "UPC PHASE CYCLE"` (read only) compares how two surveys in the
+database are filled: empty columns, id / date formats, categories, JSON keys, image hosts, units.

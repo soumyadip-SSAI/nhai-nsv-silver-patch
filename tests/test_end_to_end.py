@@ -416,6 +416,31 @@ def test_check_push_finds_every_kind_of_difference(db, pushed):
     assert "master_ravelling: 1 row(s) only in the database, e.g. extra" in out
 
 
+def _compare(db, ref, new):
+    p = subprocess.run([sys.executable, "compare_surveys.py", "--ref", ref, "--new", new, "--out", str(db["tmp"] / "cmp.csv")],
+                       cwd=ROOT / "push_silver", env=db["env"], capture_output=True, text=True, timeout=300)
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_compare_surveys_sees_an_empty_column_and_other_ids(db, pushed):
+    one, two = f"{UPC_SLASH} 1 1", f"{UPC} 1 2"
+    rc, out = _compare(db, one, two)
+    assert "! EMPTY" not in out and "! FORMAT" not in out and "! CATEGORY" not in out and "! JSON" not in out, out[-4000:]
+    assert "master_roughness_child_10m: rows reference 1,200, new 1,200" in out
+    assert "geometry_child: rows reference 600, new 600" in out, out[-4000:]
+    cur = db["cur"]
+    cur.execute("CREATE TEMP TABLE keep AS SELECT * FROM master_cracking_as_per_ca WHERE cycle::text = '2'")
+    cur.execute("UPDATE master_cracking_as_per_ca SET lane = NULL, id = replace(id, '_P1_C2_', '_P1C2_') WHERE cycle::text = '2'")
+    try:
+        rc, out = _compare(db, one, two)
+    finally:
+        cur.execute("DELETE FROM master_cracking_as_per_ca WHERE cycle::text = '2'")
+        cur.execute("INSERT INTO master_cracking_as_per_ca SELECT * FROM keep")
+        cur.execute("DROP TABLE keep")
+    assert rc == 1 and "! EMPTY IN NEW  lane:" in out and "! FORMAT        id:" in out, out[-4000:]
+    assert _compare(db, one, "N/99999/99999/XX 1 1")[0] == 2
+
+
 def test_pushing_one_cycle_leaves_the_other_alone(db, pushed):
     db["cur"].execute("UPDATE master_rutting_as_per_ca SET lane = 'keep' WHERE cycle::text = '1'")
     rc, _, out = _push(db, "one", "--apply", surveys=f"{UPC} B 1 2\n")

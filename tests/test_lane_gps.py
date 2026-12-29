@@ -127,3 +127,12 @@ def test_switch(monkeypatch, tmp_path, value, on):
     env.write_text("" if value is None else f"NSV_LANE_CORRECTION={value}\n")
     args = argparse.Namespace(upc="N_1_1_GJ", zone="B", phase="1", cycle="1", data_root=str(tmp_path))
     assert PipelineSettings.from_cli(args, env_file=str(env)).lane_correction is on
+
+
+def test_inspect_report_shows_the_correction():
+    from scripts.inspect_lane_correction import report
+    src = raw(road(merge=MERGED))
+    out, audit = correct_lane_gps(src, "T")
+    text = report(src, out, audit, big=2.0)
+    l2 = "\n".join(text[[i for i, x in enumerate(text) if x.startswith("  L2")][0]:])
+    assert "after 3.5 / 3.5 / 3.5" in l2 and "changed side of L1: 0" in l2 and "> 2 m at 1" in l2

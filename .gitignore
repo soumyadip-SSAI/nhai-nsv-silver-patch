@@ -56,6 +56,5 @@ push/logs/
 push/dry_run_output/
 
 
-# push_silver: database password and push reports, never commit
-push_silver/.env
+# push_silver: push reports
 push_silver/reports/

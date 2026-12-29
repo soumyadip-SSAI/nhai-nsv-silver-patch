@@ -123,6 +123,11 @@ push_silver/
 └── .env.example
 ```
 
+## Check the mapping before a push
+
+`python check_mapping.py --surveys LIST` (read only): the project ids in the silver files against `master_upc_project` of the
+database, the UPC / phase / cycle of every row, the form of the ids and the child-parent links. OK, WARN or WRONG per survey.
+
 ## Check after a push
 
 `python check_push.py --surveys LIST --fit-text image_name` (read only) compares every row and column of the pushed

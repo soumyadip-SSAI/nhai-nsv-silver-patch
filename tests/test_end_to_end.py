@@ -361,6 +361,36 @@ def pushed(db):
     return {"dry": dry, "after_dry": after_dry, "live": live}
 
 
+def test_check_mapping_before_the_push(run, db):
+    def check(master_id, silver):
+        db["cur"].execute("UPDATE master_upc_project SET id = %s", (master_id,))
+        p = subprocess.run([sys.executable, "check_mapping.py", "--surveys", str(db["tmp"] / "batch.txt"), "--out",
+                            str(db["tmp"] / "map.csv")], cwd=ROOT / "push_silver", env={**db["env"], "SILVER_ROOT": str(silver)},
+                           capture_output=True, text=True, timeout=120)
+        return p.returncode, pd.read_csv(db["tmp"] / "map.csv").fillna(""), p.stdout + p.stderr
+    try:
+        rc, res, out = check(IDS["project_id"], run["silver"])
+        assert rc == 0 and res.result.tolist() == ["OK", "OK"], out
+        rc, res, out = check("909", run["silver"])                # the silver has the ids of another master
+        assert rc == 0 and res.result.tolist() == ["WARN", "WARN"] and "project_id: silver 101, database 909 in 11" in out, out
+        bad = db["tmp"] / "bad_silver"
+        shutil.copytree(run["silver"], bad)
+        d = bad / f"Zone=B/Phase=1/Cycle=1/UPC={UPC}/dlm_kpi_new"
+        ravel, rut = (pd.read_parquet(d / f"{n}.parquet") for n in ("master_ravelling_10m", "master_rutting_as_per_ca"))
+        ravel.loc[0, "parent_id"] = "somewhere_else"
+        rut.loc[0, ["id", "upc"]] = ["N_1_P1_C1_x", "N/00001/00001/GJ"]
+        ravel.to_parquet(d / "master_ravelling_10m.parquet")
+        rut.to_parquet(d / "master_rutting_as_per_ca.parquet")
+        rc, res, out = check(IDS["project_id"], bad)
+        assert rc == 1 and res.result.tolist() == ["WRONG", "OK"], out
+        assert all(x in res.wrong[0] for x in ("SURVEY master_rutting_as_per_ca.upc", "KEYS master_rutting_as_per_ca: 1",
+                                               "LINKS master_ravelling_10m: 1 of 1200")), out
+        db["cur"].execute("UPDATE master_upc_project SET upc = 'N/9/9/GJ'")
+        assert "MASTER UPC" in check("909", run["silver"])[2]
+    finally:
+        db["cur"].execute("UPDATE master_upc_project SET id = '909', upc = %s", (UPC_SLASH,))
+
+
 def test_dry_run_is_clean_and_writes_nothing(pushed):
     rc, res, out = pushed["dry"]
     assert rc == 0 and res.status.tolist() == ["DRY_OK", "DRY_OK"], out[-4000:]
